@@ -13,7 +13,7 @@ each model's results in its own folder and comparing them at the end.
 
 | Requirement | Check |
 |---|---|
-| `venv` created and `requirements-all.txt` installed | `setup\setup_all.bat` completed |
+| `venv` created and `requirements-all.txt` installed | see README "Install" |
 | MedSAM2 checkpoint downloaded | file exists at `MedSAM2\checkpoints\MedSAM2_MRI_LiverLesion.pt` |
 | HuggingFace login done | `python -c "from huggingface_hub import whoami; print(whoami()['name'])"` prints your username |
 | CUDA GPU visible | `python -c "import torch; print(torch.cuda.get_device_name(0))"` prints GPU name |

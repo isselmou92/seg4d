@@ -2,7 +2,7 @@
 # Uses torch 2.7.0 / CUDA 12.6 (the newer of the two backends).
 # MedSAM2 is compatible with torch >= 2.5; no strict upper bound.
 
-# ---------- PyTorch (install manually - see setup/setup_all.bat) ----------
+# ---------- PyTorch (install manually first - see README "Install") ----------
 # pip install torch==2.7.0 torchvision torchaudio \
 #     --index-url https://download.pytorch.org/whl/cu126
 
@@ -21,5 +21,6 @@ matplotlib>=3.7
 TotalSegmentator>=2.4
 
 # ---------- SAM3 (HuggingFace) ----------
-transformers>=4.46
+# Sam3TrackerVideoModel first shipped in the transformers v5 line.
+transformers>=5.0.0
 huggingface-hub>=0.26

@@ -20,15 +20,20 @@
 #SBATCH --output=logs/dynamic_%x_%j.out
 #SBATCH --error=logs/dynamic_%x_%j.err
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=${CPU_CORES:-8}
-#SBATCH --mem=${MEM_GB:-32}G
-#SBATCH --gres=gpu:${GPU_TYPE:-1}
-#SBATCH --time=${TIME_DYNAMIC:-06:00:00}
-#SBATCH --partition=${PARTITION:-gpu}
-#SBATCH --account=${ACCOUNT}
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=00:30:00
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:1
 
 set -euo pipefail
-source "$(dirname "$0")/cluster.env"
+PASSED_DATA_DIR="${DATA_DIR:-}"
+
+source "/msc/home/q79vkrob/ai_segmentation/seg4d/slurm/cluster.env"
+
+if [ -n "${PASSED_DATA_DIR}" ]; then
+    DATA_DIR="${PASSED_DATA_DIR}"
+fi
 
 # --- defaults ---
 MODEL=${MODEL:-sam3}
@@ -53,6 +58,7 @@ if [[ "$MODEL" == "medsam2" ]]; then
     EXTRA_ARGS+=(
         "--medsam2_checkpoint" "${MEDSAM2_CKPT}"
         "--medsam2_cfg"        "${MEDSAM2_CFG}"
+        "--medsam2_config_dir" "${MEDSAM2_CONFIG_DIR}"
         "--seed_frames"        "${SEED_FRAMES}"
     )
 elif [[ "$MODEL" == "sam3" ]]; then

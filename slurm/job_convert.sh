@@ -8,14 +8,14 @@
 #SBATCH --output=logs/convert_%j.out
 #SBATCH --error=logs/convert_%j.err
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=${CPU_CORES:-8}
-#SBATCH --mem=${MEM_GB:-16}G
-#SBATCH --time=${TIME_CONVERT:-01:00:00}
-#SBATCH --partition=${PARTITION:-gpu}
-#SBATCH --account=${ACCOUNT}
+#SBATCH --cpus-per-task=4              
+#SBATCH --mem=64G
+#SBATCH --time=02:00:00
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:1
 
 set -euo pipefail
-source "$(dirname "$0")/cluster.env"
+source "/msc/home/q79vkrob/ai_segmentation/seg4d/slurm/cluster.env"
 
 echo "===== seg4d convert  [job ${SLURM_JOB_ID}] ====="
 echo "  Container : $CONTAINER"

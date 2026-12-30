@@ -8,15 +8,20 @@
 #SBATCH --output=logs/volumetric_%j.out
 #SBATCH --error=logs/volumetric_%j.err
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=${CPU_CORES:-8}
-#SBATCH --mem=${MEM_GB:-32}G
-#SBATCH --gres=gpu:${GPU_TYPE:-1}
-#SBATCH --time=${TIME_VOLUMETRIC:-04:00:00}
-#SBATCH --partition=${PARTITION:-gpu}
-#SBATCH --account=${ACCOUNT}
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=02:00:00
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:1
 
 set -euo pipefail
-source "$(dirname "$0")/cluster.env"
+PASSED_DATA_DIR="${DATA_DIR:-}"
+
+source "/msc/home/q79vkrob/ai_segmentation/seg4d/slurm/cluster.env"
+
+if [ -n "${PASSED_DATA_DIR}" ]; then
+    DATA_DIR="${PASSED_DATA_DIR}"
+fi
 
 echo "===== seg4d volumetric  [job ${SLURM_JOB_ID}] ====="
 echo "  Container : $CONTAINER"

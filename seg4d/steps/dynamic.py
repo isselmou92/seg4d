@@ -23,12 +23,22 @@ import nibabel as nib
 import numpy as np
 
 from ..constants import ORGAN_OBJECT_IDS
-from ..geometry import reslice_volume_at_dynamic_plane
+
+# Drawing order for the combined label map (later wins where organs overlap).
+LABEL_PRIORITY: tuple[int, ...] = (
+    ORGAN_OBJECT_IDS["liver"],
+    ORGAN_OBJECT_IDS["kidney_left"],
+    ORGAN_OBJECT_IDS["kidney_right"],
+)
+from ..geometry import dynamic_frame_affine, jpeg_frame_size, reslice_volume_at_dynamic_plane
 from ..io import load_metadata, save_metadata
 from ..models import SeedSpec, VideoSegments, build_segmenter
 from ..seeds import (
+    SEED_MASK_FILENAME,
     interactive_point_picker,
     load_seed_file,
+    load_seed_mask_file,
+    load_sequence_seed_masks,
     parse_organ_seed,
     save_seed_file,
 )
@@ -55,8 +65,15 @@ def _build_seed_spec(
     seed_mode: str,
     seed_frames: list[int],
     ref_seg_path: str | None,
+    seed_mask_data: dict[str, Any] | None = None,
+    seed_mask_base: str = "",
 ) -> SeedSpec:
-    """Resolve seeds for one sequence into a :class:`SeedSpec`."""
+    """Resolve seeds for one sequence into a :class:`SeedSpec`.
+
+    ``mask`` mode: organs listed in ``seed_masks.json`` are seeded with their
+    mask on the file's frame; other organs fall back to points/boxes from
+    ``seed_boxes.json`` if that file has any for this sequence.
+    """
     if seed_mode == "reslice":
         if not ref_seg_path:
             return SeedSpec(seed_frames=seed_frames)
@@ -77,6 +94,20 @@ def _build_seed_spec(
         if seed.box:
             organ_boxes[organ_name] = list(seed.box)
 
+    if seed_mode == "mask":
+        masks, mask_frame = load_sequence_seed_masks(
+            seq_name, seed_mask_data or {}, seed_mask_base, jpeg_frame_size(seq_meta["jpeg_dir"])
+        )
+        for organ in masks:  # a mask replaces any points/box for that organ
+            organ_points.pop(organ, None)
+            organ_boxes.pop(organ, None)
+        return SeedSpec(
+            organ_points=organ_points,
+            organ_boxes=organ_boxes or None,
+            organ_masks=masks or None,
+            seed_frames=[mask_frame] if mask_frame is not None else seed_frames,
+        )
+
     return SeedSpec(
         organ_points=organ_points,
         organ_boxes=organ_boxes or None,
@@ -95,44 +126,71 @@ def _save_video_segments_as_nifti(
     Returns the combined-segmentation path and a mapping from organ name to
     its individual mask path. Mirrors the original pipeline's layout so
     downstream tools keep working.
+
+    Layout and header follow :mod:`seg4d.geometry.dynamic_grid`: one voxel
+    plane per frame, ``(columns, rows, frames)``, with the affine rebuilt from
+    the DICOM geometry. This is correct whichever converter produced the
+    input NIfTI (``seg4d convert`` or dcm2niix + restructuring script).
     """
     from PIL import Image as PILImage
 
-    source_img = nib.load(seq_meta["nifti_path"])
-    source_affine = source_img.affine
-    target_rows = int(seq_meta["geometry"]["Rows"])
-    target_cols = int(seq_meta["geometry"]["Columns"])
     num_frames = int(seq_meta["num_frames"])
 
-    seg_volume = np.zeros(source_img.shape, dtype=np.uint8)
+    # Frame size = the images the tracker actually saw.
+    image_shape = jpeg_frame_size(seq_meta["jpeg_dir"])  # (height, width)
+    if image_shape is None:
+        image_shape = (int(seq_meta["geometry"]["Rows"]), int(seq_meta["geometry"]["Columns"]))
+
+    affine = dynamic_frame_affine(seq_meta.get("geometry", {}))
+    if affine is None:
+        source_img = nib.load(seq_meta["nifti_path"])
+        affine = source_img.affine
+        print("      WARNING: DICOM geometry missing or placeholder in metadata; copying "
+              "the input NIfTI header, which may not match the output layout. "
+              "Run scripts/repair_dynamic_geometry.py on this session.")
+
+    # Per-organ volumes straight from the tracker output, so organs that
+    # overlap (e.g. a liver mask spilling over the kidney) keep their full
+    # extent in their own files.
+    plane = (image_shape[1], image_shape[0], num_frames)
+    organ_vols: dict[int, np.ndarray] = {}
     for frame_idx in range(num_frames):
         if frame_idx not in video_segments:
             continue
         for obj_id, mask in video_segments[frame_idx].items():
-            if mask.shape != (target_rows, target_cols):
+            if mask.shape != image_shape:
                 resized = np.array(
                     PILImage.fromarray(mask.astype(np.uint8) * 255).resize(
-                        (target_cols, target_rows), PILImage.NEAREST
+                        (image_shape[1], image_shape[0]), PILImage.NEAREST
                     )
                 ) > 127
             else:
                 resized = mask
-            seg_volume[:, :, frame_idx][resized.T] = obj_id
+            vol = organ_vols.setdefault(int(obj_id), np.zeros(plane, dtype=np.uint8))
+            vol[:, :, frame_idx][resized.T] = 1
+
+    # Combined label map: where organs overlap, the one later in
+    # LABEL_PRIORITY wins (kidneys are drawn over the liver).
+    seg_volume = np.zeros(plane, dtype=np.uint8)
+    for obj_id in sorted(organ_vols, key=lambda o: LABEL_PRIORITY.index(o) if o in LABEL_PRIORITY else -1):
+        seg_volume[organ_vols[obj_id] > 0] = obj_id
 
     seq_results_dir = os.path.join(results_base, seq_name)
     os.makedirs(seq_results_dir, exist_ok=True)
 
     seg_path = os.path.join(seq_results_dir, "segmentation_2d.nii.gz")
-    nib.save(nib.Nifti1Image(seg_volume, source_affine), seg_path)
+    nib.save(nib.Nifti1Image(seg_volume, affine), seg_path)
 
     organ_paths: dict[str, str] = {}
     for organ_name, obj_id in ORGAN_OBJECT_IDS.items():
-        organ_volume = (seg_volume == obj_id).astype(np.uint8)
-        if organ_volume.any():
+        organ_volume = organ_vols.get(obj_id)
+        if organ_volume is not None and organ_volume.any():
             organ_path = os.path.join(seq_results_dir, f"{organ_name}.nii.gz")
-            nib.save(nib.Nifti1Image(organ_volume, source_affine), organ_path)
+            nib.save(nib.Nifti1Image(organ_volume, affine), organ_path)
             organ_paths[organ_name] = organ_path
-            print(f"      {organ_name}: {int(organ_volume.sum())} pixels total")
+            hidden = int(((organ_volume > 0) & (seg_volume != obj_id)).sum())
+            print(f"      {organ_name}: {int(organ_volume.sum())} pixels total"
+                  + (f" ({hidden} under another organ in segmentation_2d)" if hidden else ""))
 
     return seg_path, organ_paths
 
@@ -146,6 +204,7 @@ def run_dynamic(
     interactive: bool = False,
     backend_kwargs: dict[str, Any] | None = None,
     results_dir: str = "results",
+    seed_mask_file: str | None = None,
 ) -> dict[str, Any]:
     """Run the chosen video-segmentation backend on every dynamic sequence.
 
@@ -157,9 +216,10 @@ def run_dynamic(
         Backend name (``"medsam2"`` / ``"sam3"``); see
         :func:`seg4d.models.list_segmenters`.
     seed_mode
-        ``"boxes"`` for prompts loaded from ``seed_boxes.json`` (the only
-        mode SAM3 supports). ``"reslice"`` derives prompts from the
-        volumetric segmentation (MedSAM2 only).
+        ``"boxes"``: prompts loaded from ``seed_boxes.json``.
+        ``"mask"``: reference masks from ``seed_masks.json`` (see
+        :mod:`seg4d.seeds.masks`), plus points for organs without a mask.
+        ``"reslice"``: masks derived from the volumetric segmentation.
     seed_file
         Path to ``seed_boxes.json``. Defaults to ``<data_dir>/seed_boxes.json``.
     seed_frames
@@ -175,6 +235,9 @@ def run_dynamic(
         Directory for dynamic outputs, relative to ``data_dir`` or absolute.
         Defaults to ``"results"``. Use a unique name per model run when
         benchmarking (e.g. ``"results_sam3"``, ``"results_medsam2_reslice"``).
+    seed_mask_file
+        Path to ``seed_masks.json`` for ``mask`` mode. Defaults to
+        ``<data_dir>/seed_masks.json``.
 
     Returns
     -------
@@ -200,14 +263,26 @@ def run_dynamic(
     backend_kwargs.setdefault("results_base", results_base)
     segmenter = build_segmenter(model, **backend_kwargs)
 
-    if seed_mode == "reslice" and not segmenter.supports_mask_prompts:
+    if seed_mode in ("reslice", "mask") and not segmenter.supports_mask_prompts:
         raise ValueError(
-            f"Backend '{model}' does not support reslice (mask) seeds. "
+            f"Backend '{model}' does not support mask seeds ({seed_mode}). "
             "Use --seed_mode boxes."
         )
 
     seed_data: dict[str, Any] = {}
-    if seed_mode == "boxes":
+    seed_mask_data: dict[str, Any] = {}
+    seed_mask_base = ""
+    if seed_mode == "mask":
+        if seed_mask_file is None:
+            seed_mask_file = os.path.join(data_dir, SEED_MASK_FILENAME)
+        seed_mask_data = load_seed_mask_file(seed_mask_file)
+        if not seed_mask_data:
+            raise FileNotFoundError(f"Seed mask file not found or empty: {seed_mask_file}")
+        seed_mask_base = os.path.dirname(os.path.abspath(seed_mask_file))
+        seed_data = load_seed_file(seed_file)  # optional: points for organs without a mask
+        print(f"  Seed mode: mask (from {seed_mask_file})"
+              + (f" + points from {seed_file}" if seed_data else ""))
+    elif seed_mode == "boxes":
         seed_data = load_seed_file(seed_file)
         if interactive:
             print("  Opening interactive point placement GUI...")
@@ -221,8 +296,6 @@ def run_dynamic(
             )
         print(f"  Seed mode: boxes (from {seed_file})")
     else:
-        if not segmenter.supports_mask_prompts:
-            raise ValueError(f"Backend '{model}' does not support reslice mode.")
         print("  Seed mode: reslice (from volumetric segmentation)")
 
     ref_seg_path: str | None = None
@@ -247,7 +320,8 @@ def run_dynamic(
     for seq_name, seq_meta in metadata.get("dynamic", {}).items():
         print(f"\n  [Dynamic] Processing {seq_name}...")
         seed = _build_seed_spec(
-            seq_name, seq_meta, seed_data, seed_mode, seed_frames, ref_seg_path
+            seq_name, seq_meta, seed_data, seed_mode, seed_frames, ref_seg_path,
+            seed_mask_data, seed_mask_base,
         )
         if seed.is_empty:
             print(f"    No seeds for {seq_name}; skipping.")
@@ -265,6 +339,9 @@ def run_dynamic(
             "organ_paths": organ_paths,
             "num_frames_segmented": len(video_segments),
             "model": model,
+            "seed_mode": seed_mode,
+            "seed_frames": list(seed.seed_frames),
+            "mask_seeded_organs": sorted(seed.organ_masks or {}),
         }
         print(f"    Saved: {seg_path} ({len(video_segments)} frames)")
 

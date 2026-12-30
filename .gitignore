@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+# Cluster run outputs and logs
+logs/
+logs_nifti_conversion/
+slurm-*.out
+results*/
+analysis/
+# Secrets: never commit
+slurm/cluster.local.env
+*.bak-*

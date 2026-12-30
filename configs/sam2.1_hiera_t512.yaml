@@ -1,0 +1,8 @@
+# @package _global_
+defaults:
+  - sam2_hiera_t
+  - _self_
+
+backbone:
+  _target_: sam2.modeling.backbone.hiera.image_encoder.Hiera
+  stages: [2, 3, 16, 3]

@@ -88,3 +88,39 @@ When the SAM3 picker (`--interactive`) is run for `60_COR_b` or `60_SAG_b`,
 the placed points are also copied to the matching free-breathing sequence
 (`FB_COR_b` / `FB_SAG_b`) because both share the same imaging plane. You
 can override the copy by re-prompting the FB sequence afterwards.
+
+## Mask seeds (`seed_masks.json`)
+
+Used by `--seed_mode mask` (SAM3 and MedSAM2). Instead of clicks, an organ is
+seeded with a reference mask on one frame - for example a deformable image
+registration (DIR) mask - so the tracker's output starts on the same grid as
+the reference.
+
+```json
+{
+  "60_COR_b": {
+    "kidney_right": {"path": "seed_masks/60_COR_b_kidney_right.nii.gz", "frame": 0},
+    "liver":        {"path": "seed_masks/60_COR_b_liver.nii.gz",        "frame": 0}
+  },
+  "FB_SAG_b": {
+    "kidney_right": {"path": "seed_masks/FB_SAG_b_kidney_right.nii.gz", "frame": 0}
+  }
+}
+```
+
+* `path` is relative to the folder holding `seed_masks.json` (normally the
+  patient `data_dir`).
+* The NIfTI is either the seed frame alone, as a 2D `(columns, rows)` plane, or
+  the full `(columns, rows, frames)` series, in which case `frame` picks the
+  plane. Masks are matched to the JPEG frames **by voxel index**, in the seg4d
+  dynamic layout (same layout as `segmentation_2d.nii.gz`); a size mismatch is
+  an error. Each run writes `<results>/<seq>_seed_masks.png` so you can check
+  the overlay by eye.
+* All organs of one sequence must use the same `frame`. Tracking runs forward
+  from that frame.
+* Organs without a mask fall back to points/boxes from `seed_boxes.json`, if
+  that file has any for the sequence.
+
+`scripts/prepare_seed_masks.py` builds these files (2D frame-0 planes plus the
+JSON) for every session from the NIMV masks and
+`nimv_masks_external_IA/mask_to_session_mapping.csv`.

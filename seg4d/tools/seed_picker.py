@@ -100,9 +100,18 @@ def _discover_from_metadata(data_dir: Path) -> dict[str, Path]:
         meta = json.load(f)
     seqs: dict[str, Path] = {}
     for seq_name, seq_meta in meta.get("dynamic", {}).items():
-        jdir = Path(seq_meta["jpeg_dir"])
-        if jdir.is_dir():
-            seqs[seq_name] = jdir
+        # Paths are stored relative to data_dir with "/" (older files: relative
+        # to the cwd at conversion time, possibly with Windows backslashes).
+        stored = Path(str(seq_meta["jpeg_dir"]).replace("\\", "/"))
+        candidates = [
+            stored if stored.is_absolute() else data_dir / stored,
+            stored,
+            data_dir / "nifti" / seq_name / f"{seq_name}_frames_jpg",
+        ]
+        for jdir in candidates:
+            if jdir.is_dir():
+                seqs[seq_name] = jdir
+                break
     return seqs
 
 

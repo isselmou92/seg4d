@@ -2,7 +2,7 @@
 # seg4d — 4D medical image segmentation pipeline
 # ============================================================================
 # Base:  pytorch/pytorch 2.7.0 with CUDA 12.6 + cuDNN 9
-#        (matches requirements-all.txt and setup_all.bat)
+#        (matches requirements-all.txt and the README install steps)
 #
 # Build:
 #   docker build -t seg4d:latest .
@@ -37,20 +37,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /opt/seg4d
 
 # ---- Python dependencies (excluding PyTorch — already in base image) ----
+# Installed from the requirements file so the version bounds live in one place
+# (requirements-all.txt does not list torch, so the base image's build is kept).
 COPY requirements-all.txt .
-RUN pip install --no-cache-dir \
-        pydicom>=2.4 \
-        nibabel>=5.0 \
-        numpy>=1.24 \
-        scipy>=1.10 \
-        SimpleITK>=2.3 \
-        "scikit-image>=0.21" \
-        "Pillow>=10.0" \
-        "tqdm>=4.65" \
-        "matplotlib>=3.7" \
-        "TotalSegmentator>=2.4" \
-        "transformers>=4.46" \
-        "huggingface-hub>=0.26"
+RUN pip install --no-cache-dir -r requirements-all.txt
 
 # ---- clone and install MedSAM2 (provides the `sam2` Python package) ----
 RUN git clone --depth 1 https://github.com/bowang-lab/MedSAM2.git /opt/MedSAM2 \

@@ -39,6 +39,7 @@ def run_pipeline(
     interactive: bool = False,
     backend_kwargs: dict[str, Any] | None = None,
     results_dir: str = "results",
+    seed_mask_file: str | None = None,
 ) -> dict[str, Any]:
     """Run a sequence of pipeline steps end-to-end.
 
@@ -53,7 +54,7 @@ def run_pipeline(
         Backend used by the dynamic step (``"medsam2"`` / ``"sam3"``).
     device
         Device for TotalSegmentator (``"gpu"`` / ``"cpu"``).
-    seed_mode, seed_file, seed_frames, interactive, backend_kwargs
+    seed_mode, seed_file, seed_frames, interactive, backend_kwargs, seed_mask_file
         Forwarded to :func:`seg4d.steps.dynamic.run_dynamic`.
     results_dir
         Output directory for dynamic + reassemble results, relative to
@@ -86,6 +87,7 @@ def run_pipeline(
             interactive=interactive,
             backend_kwargs=backend_kwargs,
             results_dir=results_dir,
+            seed_mask_file=seed_mask_file,
         )
 
     if "reassemble" in expanded:

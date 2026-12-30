@@ -51,16 +51,11 @@ A more detailed module map lives in [`docs/architecture.md`](docs/architecture.m
 seg4d/
   README.md
   LICENSE                      (MIT)
-  requirements-all.txt         single-environment deps (recommended)
-  requirements.txt             shared deps only
-  requirements-medsam2.txt     MedSAM2-only deps
-  requirements-sam3.txt        SAM3-only deps
-  setup/
-    setup_all.bat              one-shot Windows setup (recommended)
-    setup_medsam2.sh / .bat    MedSAM2-only setup
-    setup_sam3.sh  / .bat      SAM3-only setup
-  docs/                        architecture, data layout, seed schema
-  examples/                    walkthrough on the example PN001_MR1_MIT dataset
+  Dockerfile                   container image (used for SLURM via Singularity)
+  requirements-all.txt         Python deps for both backends (torch installed separately)
+  docs/                        architecture, data layout, seed schema, tutorial
+  scripts/                     compare_results.py (benchmark comparison)
+  slurm/                       cluster job scripts + cluster.env
   seg4d/                       Python package
     cli.py / __main__.py       CLI
     pipeline.py                orchestrator
@@ -72,6 +67,7 @@ seg4d/
     models/                    VideoSegmenter ABC + registry + backends
     steps/                     Steps 1-4
     reorganize/                DICOM phase exporter for RayStation
+    tools/seed_picker.py       standalone seed picker (no package install needed)
 ```
 
 ## Quickstart
@@ -81,15 +77,20 @@ seg4d/
 **One environment runs both backends.** You only need Python 3.12 and Git —
 no conda required.
 
-#### Windows (recommended)
+#### Windows (PowerShell)
 
-```bat
-cd seg4d\setup
-setup_all.bat
+```powershell
+py -3.12 -m venv C:\envs\seg4d
+C:\envs\seg4d\Scripts\Activate.ps1
+
+pip install torch==2.7.0 torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126
+pip install -r requirements-all.txt
+
+git clone https://github.com/bowang-lab/MedSAM2.git
+cd MedSAM2; pip install -e ".[dev]"; python tools/download_ckpts.py; cd ..
+
+huggingface-cli login   # facebook/sam3 weights are gated
 ```
-
-This creates a venv at `C:\envs\seg4d`, installs PyTorch 2.7.0 (CUDA 12.6),
-all Python deps, MedSAM2, and logs into HuggingFace for the SAM3 weights.
 
 #### Linux / macOS
 
@@ -107,23 +108,11 @@ cd MedSAM2 && pip install -e ".[dev]" && python tools/download_ckpts.py && cd ..
 huggingface-cli login   # facebook/sam3 weights are gated
 ```
 
-#### Per-backend envs (optional)
-
-If you only need one model, or need to pin exact CUDA versions:
-
-```bash
-# MedSAM2 only (CUDA 12.4)
-bash setup/setup_medsam2.sh
-
-# SAM3 only (CUDA 12.6)
-bash setup/setup_sam3.sh   # or setup_sam3.bat on Windows
-```
-
 #### Activate
 
-```bat
-REM Windows
-C:\envs\seg4d\Scripts\activate.bat
+```powershell
+# Windows
+C:\envs\seg4d\Scripts\Activate.ps1
 cd seg4d
 ```
 
@@ -186,28 +175,35 @@ schema.
 | Pipeline step | Step 2 (volumetric) | Step 3 (dynamic) | Step 3 (dynamic) |
 | Operates on | Volumetric 3D+time series | 2D dynamic series | 2D dynamic series |
 | Output | 3D label map per timepoint | 2D mask per frame | 2D mask per frame |
-| Prompts needed | None (fully automatic) | Box / point / reslice mask | Point prompts |
+| Prompts needed | None (fully automatic) | Box / point / mask | Point / mask |
 | Source | pip package | bowang-lab/MedSAM2 (GitHub) | facebook/sam3 (HuggingFace, gated) |
 | Pre-trained on medical images | yes | yes | no (general-purpose) |
 | Box prompts | — | yes | no |
 | Point prompts | — | yes (positive + negative) | yes (positive + negative) |
-| Mask prompts (`--seed_mode reslice`) | — | yes | no |
+| Mask prompts (`--seed_mode mask` / `reslice`) | — | yes | yes (one frame) |
 | Interactive picker (`--interactive`) | — | yes | yes |
-| Multi-frame seeding (`--seed_frames`) | — | yes | frame 0 only |
-| Visible-organ filter | — | no | yes (sagittal / coronal) |
+| Multi-frame seeding (`--seed_frames`) | — | yes | one frame |
 
 **TotalSegmentator** and the dynamic backends are complementary, not
 interchangeable: TotalSegmentator runs on the thick-slab volumetric
 sequence and gives 3D volumes in mL; MedSAM2 / SAM3 run on the thin
 2D dynamic sequences and track organ motion frame-by-frame.
-In `--seed_mode reslice`, MedSAM2 uses the TotalSegmentator output as
-its seed — combining both approaches.
+In `--seed_mode reslice`, the TotalSegmentator output is resliced onto each
+dynamic plane and used as the seed — combining both approaches.
+
+`--seed_mode mask` seeds the tracker with your own reference masks (for
+example deformable-registration masks) listed in `<data_dir>/seed_masks.json`,
+so the tracker output starts in exactly the same grid as the reference. Organs
+without a mask can still be seeded with points from `seed_boxes.json`. See
+[`docs/seed_format.md`](docs/seed_format.md#mask-seeds-seed_masksjson) and
+`scripts/prepare_seed_masks.py`. When you compare against the same reference,
+leave the seed frame out of the evaluation: it agrees by construction.
 
 ## CLI summary
 
 ```
 python -m seg4d run --data_dir <D> [--steps STEPS] [--model M] [--device gpu|cpu]
-                    [--seed_mode boxes|reslice] [--seed_file F]
+                    [--seed_mode boxes|mask|reslice] [--seed_file F] [--seed_mask_file F]
                     [--seed_frames 0,250,500] [--interactive]
                     [--medsam2_checkpoint P] [--medsam2_cfg C]
                     [--sam3_model_id ID] [--gpus 0,1]
@@ -227,8 +223,8 @@ Use `python -m seg4d <subcommand> --help` for the full flag list.
 | CUDA (driver) | 12.6+ |
 | GPU VRAM | ≥ 8 GB recommended |
 
-All Python deps are captured in `requirements-all.txt`. See `setup/setup_all.bat`
-(Windows) or the Linux install block above for the full setup.
+All Python deps except PyTorch are captured in `requirements-all.txt`. See the
+install steps above for the full setup, or the `Dockerfile` for a container.
 
 ## License
 
@@ -236,6 +232,11 @@ All Python deps are captured in `requirements-all.txt`. See `setup/setup_all.bat
 
 ## Status
 
-The original `segment_4d_mr.py`, `sam3_pipeline/` and
-`reorganize_4d_mr_for_tps.py` scripts at the repo root are kept untouched as
-a reference. After validating the refactor on real data they can be removed.
+This package replaces the earlier `segment_4d_mr.py`, `sam3_pipeline/` and
+`reorganize_4d_mr_for_tps.py` scripts, which are no longer part of this folder.
+
+File paths in `nifti/conversion_metadata.json` are stored relative to
+`--data_dir`, so a converted dataset can be moved between machines (Windows,
+Linux, Docker, SLURM) and run from any working directory. Metadata written by
+older versions is still read and is rewritten in the new form the next time a
+step saves it.

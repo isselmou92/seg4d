@@ -115,3 +115,47 @@ def visualize_seed_points(
     vis_path = os.path.join(output_dir, f"{seq_name}_seed_points.png")
     img.save(vis_path)
     print(f"    Seed point visualization: {vis_path}")
+
+
+def visualize_seed_masks(
+    jpeg_dir: str,
+    seq_name: str,
+    organ_masks: dict[str, "object"],
+    output_dir: str,
+    frame: int = 0,
+) -> None:
+    """Save a debug PNG overlaying mask seeds on their seed frame.
+
+    Lets you confirm by eye that a reference mask lies on the organ in the
+    tracker's own frames (wrong orientation shows up immediately).
+    """
+    import numpy as np
+
+    frame_paths = sorted(glob.glob(os.path.join(jpeg_dir, "*.jpg")))
+    if not frame_paths:
+        frame_paths = sorted(glob.glob(os.path.join(jpeg_dir, "*.jpeg")))
+    if not frame_paths or frame >= len(frame_paths):
+        return
+
+    base = np.asarray(Image.open(frame_paths[frame]).convert("RGB"), dtype=np.float32)
+    colors = {
+        "liver": (0, 200, 0),
+        "kidney_right": (0, 100, 255),
+        "kidney_left": (255, 165, 0),
+    }
+    for organ, mask in organ_masks.items():
+        m = np.asarray(mask, dtype=bool)
+        if m.shape != base.shape[:2]:
+            continue
+        color = np.array(colors.get(organ, (255, 255, 255)), dtype=np.float32)
+        base[m] = 0.55 * base[m] + 0.45 * color
+    img = Image.fromarray(base.clip(0, 255).astype("uint8"))
+    draw = ImageDraw.Draw(img)
+    for i, organ in enumerate(organ_masks):
+        draw.text((5, 5 + 12 * i), f"mask seed: {organ} (frame {frame})",
+                  fill=colors.get(organ, (255, 255, 255)))
+
+    os.makedirs(output_dir, exist_ok=True)
+    vis_path = os.path.join(output_dir, f"{seq_name}_seed_masks.png")
+    img.save(vis_path)
+    print(f"    Seed mask visualization: {vis_path}")

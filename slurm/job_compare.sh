@@ -9,13 +9,18 @@
 #SBATCH --error=logs/compare_%j.err
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=8G
-#SBATCH --time=${TIME_COMPARE:-00:30:00}
-#SBATCH --partition=${PARTITION:-gpu}
-#SBATCH --account=${ACCOUNT}
+#SBATCH --mem=64G
+#SBATCH --time=02:00:00
+#SBATCH --partition=cpu
 
 set -euo pipefail
-source "$(dirname "$0")/cluster.env"
+PASSED_DATA_DIR="${DATA_DIR:-}"
+
+source "/msc/home/q79vkrob/ai_segmentation/seg4d/slurm/cluster.env"
+
+if [ -n "${PASSED_DATA_DIR}" ]; then
+    DATA_DIR="${PASSED_DATA_DIR}"
+fi
 
 echo "===== seg4d compare  [job ${SLURM_JOB_ID}] ====="
 echo "  Data dir  : $DATA_DIR"

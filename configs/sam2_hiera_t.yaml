@@ -1,0 +1,9 @@
+# SAM2 hiera_t base config
+image_size: 512
+backbone:
+  _target_: sam2.modeling.backbone.hiera.image_encoder.Hiera
+  embed_dim: 96
+  num_heads: 1
+  stages: [2, 3, 16, 3]
+  global_att_blocks: [11, 13, 15]
+  window_pos_embed_bkg_spatial_shapes: [16, 16]

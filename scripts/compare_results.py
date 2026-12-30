@@ -221,8 +221,10 @@ def _draw_chart(
             mins  = [row[3 + j * 3] for j in range(n_vol_organs)]
             maxs  = [row[4 + j * 3] for j in range(n_vol_organs)]
             try:
-                errs_lo = [float(m) - float(lo) for m, lo in zip(means, mins)]
-                errs_hi = [float(hi) - float(m) for m, hi in zip(maxs, means)]
+                # Asymmetric error bars: mean-min below, max-mean above.
+                # Clamp at 0 because the stored mean/min/max are rounded.
+                errs_lo = [max(0.0, float(m) - float(lo)) for m, lo in zip(means, mins)]
+                errs_hi = [max(0.0, float(hi) - float(m)) for m, hi in zip(means, maxs)]
                 errs = [errs_lo, errs_hi]
                 means_f = [float(v) for v in means]
             except (ValueError, TypeError):

@@ -33,6 +33,16 @@ def _list_dicom_files(dicom_dir: str) -> list[str]:
     ]
 
 
+def _is_image(ds: "pydicom.Dataset") -> bool:
+    """True for DICOM objects that are image slices.
+
+    Scanners may store extra objects in the same series folder - for example
+    Philips "Raw Data Storage" (SOP class 1.2.840.10008.5.1.4.1.1.66) - which
+    have no pixels or image geometry and must be skipped.
+    """
+    return hasattr(ds, "ImagePositionPatient") and hasattr(ds, "Rows")
+
+
 # ---------------------------------------------------------------------------
 # Geometry-correct conversion
 # ---------------------------------------------------------------------------
@@ -100,13 +110,19 @@ def parse_volumetric_dicoms(dicom_dir: str) -> tuple[dict[int, list[tuple[float,
     print(f"  Parsing volumetric DICOMs from: {dicom_dir}")
     groups: dict[int, list[tuple[float, str, pydicom.Dataset]]] = defaultdict(list)
 
+    skipped = 0
     for fname in _list_dicom_files(dicom_dir):
         fpath = os.path.join(dicom_dir, fname)
         ds = pydicom.dcmread(fpath, stop_before_pixels=True)
+        if not _is_image(ds):
+            skipped += 1
+            continue
         tp = int(getattr(ds, "TemporalPositionIdentifier", 0))
         sl = float(getattr(ds, "SliceLocation", 0))
         groups[tp].append((sl, fpath, ds))
 
+    if skipped:
+        print(f"  Skipped {skipped} non-image DICOM object(s) (e.g. raw data storage)")
     for tp in groups:
         groups[tp].sort(key=lambda x: x[0])
 
@@ -144,11 +160,19 @@ def parse_2d_dynamic_dicoms(dicom_dir: str) -> tuple[list[tuple[int, "pydicom.Da
     print(f"  Parsing 2D dynamic DICOMs from: {dicom_dir}")
     frames: list[tuple[int, pydicom.Dataset]] = []
 
+    skipped = 0
     for fname in _list_dicom_files(dicom_dir):
         ds = pydicom.dcmread(os.path.join(dicom_dir, fname))
+        if not _is_image(ds) or "PixelData" not in ds:
+            skipped += 1
+            continue
         inst = int(getattr(ds, "InstanceNumber", 0))
         frames.append((inst, ds))
 
+    if skipped:
+        print(f"  Skipped {skipped} non-image DICOM object(s) (e.g. raw data storage)")
+    if not frames:
+        raise ValueError(f"No image DICOMs found in {dicom_dir}")
     frames.sort(key=lambda x: x[0])
 
     ds0 = frames[0][1]

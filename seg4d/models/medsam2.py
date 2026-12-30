@@ -9,6 +9,7 @@ seed mode).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import numpy as np
@@ -29,11 +30,29 @@ class MedSAM2Segmenter(VideoSegmenter):
         self,
         checkpoint: str = "MedSAM2/checkpoints/MedSAM2_MRI_LiverLesion.pt",
         config: str = "configs/sam2.1_hiera_t512.yaml",
+        config_dir: str | None = None,
         **kwargs: Any,
     ) -> None:
+        """
+        Parameters
+        ----------
+        checkpoint
+            Path to the MedSAM2 ``.pt`` checkpoint.
+        config
+            Model config. Either a name resolved by SAM2's own Hydra search
+            path (e.g. ``configs/sam2.1_hiera_t512.yaml``), or an absolute
+            path to a ``.yaml`` file.
+        config_dir
+            Optional directory holding the config file (e.g.
+            ``~/MedSAM2/sam2/configs``). When given - or when ``config`` is
+            an absolute path - Hydra is initialised on that directory, which
+            is needed when the installed ``sam2`` package cannot find the
+            MedSAM2 configs on its own.
+        """
         super().__init__(**kwargs)
         self.checkpoint = checkpoint
         self.config = config
+        self.config_dir = config_dir
         self._predictor = None
         self._device = None
 
@@ -41,16 +60,51 @@ class MedSAM2Segmenter(VideoSegmenter):
     # Lifecycle
     # ------------------------------------------------------------------
 
+    def _resolve_config(self) -> tuple[str | None, str]:
+        """Return ``(config_dir or None, config name)`` for Hydra."""
+        if self.config_dir:
+            config_dir = os.path.abspath(os.path.expanduser(self.config_dir))
+            # Accept "configs/x.yaml" as well as "x.yaml" inside config_dir.
+            name = self.config
+            if not os.path.isfile(os.path.join(config_dir, name)):
+                name = os.path.basename(name)
+            return config_dir, name
+        expanded = os.path.expanduser(self.config)
+        if os.path.isabs(expanded):
+            return os.path.dirname(expanded), os.path.basename(expanded)
+        return None, self.config
+
     def load(self, device: str) -> None:
         from sam2.build_sam import build_sam2_video_predictor  # type: ignore
 
+        config_dir, config_name = self._resolve_config()
         print(f"  Loading MedSAM2 from {self.checkpoint} on {device}...")
-        self._predictor = build_sam2_video_predictor(
-            config_file=self.config,
-            ckpt_path=self.checkpoint,
-            apply_postprocessing=True,
-            device=device,
-        )
+        print(f"  Config: {config_name}"
+              + (f" (from {config_dir})" if config_dir else " (sam2 search path)"))
+
+        def _build():
+            return build_sam2_video_predictor(
+                config_file=config_name,
+                ckpt_path=self.checkpoint,
+                apply_postprocessing=True,
+                device=device,
+            )
+
+        if config_dir is None:
+            self._predictor = _build()
+        else:
+            from hydra import initialize_config_dir  # type: ignore
+            from hydra.core.global_hydra import GlobalHydra  # type: ignore
+
+            if not os.path.isfile(os.path.join(config_dir, config_name)):
+                raise FileNotFoundError(
+                    f"MedSAM2 config '{config_name}' not found in {config_dir}"
+                )
+            # sam2 initialises Hydra on import; replace it with our directory.
+            if GlobalHydra.instance().is_initialized():
+                GlobalHydra.instance().clear()
+            with initialize_config_dir(config_dir=config_dir, version_base="1.2"):
+                self._predictor = _build()
         self._device = device
 
     # ------------------------------------------------------------------
@@ -130,8 +184,10 @@ class MedSAM2Segmenter(VideoSegmenter):
         if not seed_frames:
             seed_frames = [0]
 
-        organ_prompts = self._build_organ_prompts(seed)
-        seed_masks = seed.organ_masks or {}
+        seed_masks = {o: m for o, m in (seed.organ_masks or {}).items() if m is not None and m.any()}
+        # A mask replaces points/boxes for the same organ.
+        organ_prompts = {o: p for o, p in self._build_organ_prompts(seed).items() if o not in seed_masks}
+        mask_frame = seed_frames[0]
 
         if not organ_prompts and not any(m.any() for m in seed_masks.values()):
             print(f"    WARNING: No prompts defined for {seq_name}. Skipping.")
@@ -148,10 +204,8 @@ class MedSAM2Segmenter(VideoSegmenter):
                     parts.append(f"-pts={prompts['negative']}")
                 print(f"    Seed {organ_name}: {', '.join(parts)}")
             print(f"    Seed frames: {seed_frames}")
-        else:
-            for organ, mask in seed_masks.items():
-                if mask.any():
-                    print(f"    Seed mask {organ}: {int(mask.sum())} pixels")
+        for organ, mask in seed_masks.items():
+            print(f"    Seed mask {organ}: {int(mask.sum())} pixels on frame {mask_frame}")
 
         print(f"    Running MedSAM2 propagation on {num_frames} frames...")
 
@@ -166,22 +220,17 @@ class MedSAM2Segmenter(VideoSegmenter):
                 async_loading_frames=False,
             )
 
-            if organ_prompts:
-                for frame_idx in seed_frames:
-                    self._add_prompts_on_frame(
-                        predictor, inference_state, frame_idx, organ_prompts
-                    )
-            else:
-                for organ_name, mask in seed_masks.items():
-                    if not mask.any():
-                        continue
-                    obj_id = ORGAN_OBJECT_IDS[organ_name]
-                    predictor.add_new_mask(
-                        inference_state=inference_state,
-                        frame_idx=0,
-                        obj_id=obj_id,
-                        mask=mask,
-                    )
+            for frame_idx in seed_frames if organ_prompts else []:
+                self._add_prompts_on_frame(
+                    predictor, inference_state, frame_idx, organ_prompts
+                )
+            for organ_name, mask in seed_masks.items():
+                predictor.add_new_mask(
+                    inference_state=inference_state,
+                    frame_idx=mask_frame,
+                    obj_id=ORGAN_OBJECT_IDS[organ_name],
+                    mask=mask,
+                )
 
             for out_frame_idx, out_obj_ids, out_mask_logits in predictor.propagate_in_video(
                 inference_state
